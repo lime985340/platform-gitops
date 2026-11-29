@@ -5,12 +5,13 @@ The private repositories in `lime985340` call the reusable runner selector in
 current-month GitHub-hosted Linux Actions usage and returns either
 `ubuntu-latest` or the `oci-ci` runner scale set.
 
-The selector changes jobs to OCI at 1,850 hosted minutes. The 150-minute buffer
-protects against delayed billing updates and several builds that start at the
-same time. If GitHub cannot return a readable usage total, the workflow chooses
-OCI to avoid silently sending more work to a paid runner. Pull requests from
-forks always stay on GitHub-hosted runners so untrusted fork code does not run
-on the OCI runner.
+The selector reads the organization's Actions Linux usage summary and
+compares its gross minute count with 1,850. The 150-minute buffer protects
+against delayed billing updates and several builds that start at the same time.
+If GitHub cannot return a readable usage total, the workflow chooses OCI to
+avoid silently sending more work to a paid runner. The billing summary API is
+currently in public preview and requires the organization to have enhanced
+billing enabled. Fork pull-request build jobs stay on GitHub-hosted runners.
 
 Jobs are routed before they start; a running job is never moved midway. This
 quota routing cannot recover if the OCI cluster or its network is unavailable.
@@ -42,21 +43,34 @@ the Google Secret Manager secret `github-actions-oci-runner-app`:
 }
 ```
 
-The routing workflow reads this payload once per run through GitHub OIDC. It
-uses a dedicated service account, `github-actions-runner-router`, with access
-to this secret only. The GitHub App private key is not copied into GitHub
-repository or organization secrets. The GitOps sealing workflow converts it to
-a namespaced SealedSecret for Actions Runner Controller.
+The routing and sealing workflows read this payload through GitHub OIDC
+using the dedicated `github-actions-runner-router` service account. That
+account can read this secret only; it cannot read the workload bundles. The
+GitHub App private key is not copied into GitHub repository or organization
+secrets. The sealing workflow converts it to a namespaced SealedSecret for
+Actions Runner Controller.
 
-Create a separate Workload Identity Federation provider for this router. Its
-attribute condition must allow only calls to the shared routing workflow from
-the `lime985340` organization. The provider uses the existing
-`github-actions` workload identity pool and is named `github-oci-runner`:
+Use two Workload Identity Federation providers in the existing
+`github-actions` pool. The router provider is named `github-oci-runner` and
+allows only the shared workflow in this repository:
 
 ```text
 assertion.repository_owner == 'lime985340' &&
 assertion.job_workflow_ref == 'lime985340/platform-gitops/.github/workflows/ci-runner-routing.yml@refs/heads/main'
 ```
+
+The sealing provider is named `github-oci-runner-seal` and allows only a manual
+run of the sealing workflow from this repository:
+
+```text
+assertion.repository_owner == 'lime985340' &&
+assertion.workflow_ref == 'lime985340/platform-gitops/.github/workflows/seal-oci-runner-app.yml@refs/heads/main' &&
+assertion.event_name == 'workflow_dispatch'
+```
+
+Both providers map `attribute.repository_owner` and use the same dedicated
+service account. The existing `github` provider remains restricted to the
+separate `reseal-secrets.yml` workflow.
 
 Create the dedicated service account and provider, then grant this provider's
 organization identity permission to use that account:
@@ -84,21 +98,13 @@ Create `github-actions-oci-runner-app` in Secret Manager and add the JSON
 payload shown above as its first version. Grant
 `roles/secretmanager.secretAccessor` on that secret only to
 `github-actions-runner-router@lime985340.iam.gserviceaccount.com`. Do not grant
-it project-wide Secret Manager access. The GitOps sealing workflow uses the
-existing `gitops-secret-reader` account, so grant that account secret-level
-access to this one secret as well. It remains separate from the router account,
-which cannot read the workload bundles.
+it project-wide Secret Manager access. Grant secret-level access to the router service account only:
 
 ```sh
 gcloud secrets add-iam-policy-binding github-actions-oci-runner-app \
   --project=lime985340 \
   --role=roles/secretmanager.secretAccessor \
   --member=serviceAccount:github-actions-runner-router@lime985340.iam.gserviceaccount.com
-
-gcloud secrets add-iam-policy-binding github-actions-oci-runner-app \
-  --project=lime985340 \
-  --role=roles/secretmanager.secretAccessor \
-  --member=serviceAccount:gitops-secret-reader@lime985340.iam.gserviceaccount.com
 ```
 
 The `oci-ci` runner group is limited to these private repositories:

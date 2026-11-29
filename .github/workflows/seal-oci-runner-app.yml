@@ -14,8 +14,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: codex/github-actions-auto-fallback
+          ref: main
           token: ${{ secrets.PLATFORM_GITOPS_TOKEN }}
+
+      - name: Prepare a fresh GitOps branch from main
+        run: git switch --force-create automation/seal-oci-runner-app-credentials main
 
       - name: Require GitOps sealing credentials and Google Cloud settings
         env:
@@ -184,11 +187,11 @@ jobs:
             git config user.name 'github-actions[bot]'
             git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
             git commit -m 'chore: seal OCI GitHub runner app credentials'
-            git push origin HEAD:codex/github-actions-auto-fallback
+            git push --force origin HEAD:refs/heads/automation/seal-oci-runner-app-credentials
           fi
-          pull_request_url="$(gh pr list --repo lime985340/platform-gitops --head codex/github-actions-auto-fallback --state open --json url --jq '.[0].url // empty')"
+          pull_request_url="$(gh pr list --repo lime985340/platform-gitops --head automation/seal-oci-runner-app-credentials --state open --json url --jq '.[0].url // empty')"
           if [ -z "$pull_request_url" ]; then
-            gh pr create --repo lime985340/platform-gitops --base main --head codex/github-actions-auto-fallback \
+            gh pr create --repo lime985340/platform-gitops --base main --head automation/seal-oci-runner-app-credentials \
               --title 'ci: add quota-aware OCI GitHub Actions runner' \
               --body 'Adds an ephemeral OCI runner scale set, shared quota-based runner selection, and the encrypted GitHub App credentials ARC needs.'
           else

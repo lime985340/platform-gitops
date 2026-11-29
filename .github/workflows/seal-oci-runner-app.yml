@@ -22,23 +22,19 @@ jobs:
           SEALED_SECRETS_CERT_CONTENT: ${{ secrets.SEALED_SECRETS_CERT }}
           PLATFORM_GITOPS_TOKEN: ${{ secrets.PLATFORM_GITOPS_TOKEN }}
           GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
-          GCP_WIF_PROVIDER: ${{ vars.GCP_WIF_PROVIDER }}
-          GCP_SERVICE_ACCOUNT: ${{ vars.GCP_SERVICE_ACCOUNT }}
         run: |
           set -eu
           : "${SEALED_SECRETS_CERT_CONTENT:?Missing Sealed Secrets certificate}"
           : "${PLATFORM_GITOPS_TOKEN:?Missing GitOps repository token}"
           : "${GCP_PROJECT_ID:?Missing GCP_PROJECT_ID repository variable}"
-          : "${GCP_WIF_PROVIDER:?Missing GCP_WIF_PROVIDER repository variable}"
-          : "${GCP_SERVICE_ACCOUNT:?Missing GCP_SERVICE_ACCOUNT repository variable}"
 
       - name: Authenticate to Google Cloud with GitHub OIDC
         id: gcp-auth
         uses: google-github-actions/auth@v3
         with:
           project_id: ${{ vars.GCP_PROJECT_ID }}
-          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
-          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          workload_identity_provider: projects/1063564279744/locations/global/workloadIdentityPools/github-actions/providers/github-oci-runner-seal
+          service_account: github-actions-runner-router@lime985340.iam.gserviceaccount.com
           token_format: access_token
           create_credentials_file: false
 

@@ -114,11 +114,19 @@ The `oci-ci` runner group is limited to these private repositories:
 `chegamcody`. Require approval for workflow runs from outside collaborators
 before allowing their pull requests to use self-hosted runners.
 
+Secret Manager provides six active secret versions for free per billing
+account. Both `ENABLED` and `DISABLED` versions count; destroyed versions
+are free. Each automatically replicated version above the free allowance costs
+$0.000082192 per hour (about $0.06 for a full month).
+
+On 2026-11-29, the `lime985340` billing account had one linked project and 15
+active, single-location versions. That is nine above the free allowance, or
+about $0.54 per full month if the count stays unchanged. The runner App secret
+accounts for one version (about $0.06 per full month). The current month's
+charge is prorated by active hours, and billing reports can be delayed.
+
 Secret Manager access operations are shared across projects on the same
 billing account. This setup adds one access operation per routed workflow run.
-The current six workload bundles remain unchanged; this adds one active secret
-version, which may be billable if the billing account already uses its six
-free active versions.
 
 The chart version is pinned to `0.15.1`. Update it only after checking the
 official ARC release notes and values for that version.

@@ -1,0 +1,75 @@
+name: Choose the GitHub Actions runner
+
+on:
+  workflow_call:
+    outputs:
+      runner:
+        description: GitHub-hosted or OCI runner label selected for this workflow
+        value: ${{ jobs.route.outputs.runner }}
+      usage_minutes:
+        description: Current month GitHub-hosted Linux Actions usage
+        value: ${{ jobs.route.outputs.usage_minutes }}
+
+jobs:
+  route:
+    runs-on: oci-ci
+    outputs:
+      runner: ${{ steps.fork.outputs.runner || steps.usage.outputs.runner }}
+      usage_minutes: ${{ steps.usage.outputs.usage_minutes || 'not-read' }}
+    steps:
+      - name: Keep fork pull requests on GitHub-hosted runners
+        id: fork
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+        run: echo 'runner=ubuntu-latest' >> "$GITHUB_OUTPUT"
+
+      - name: Create a short-lived organization token
+        id: app-token
+        if: ${{ steps.fork.outcome != 'success' }}
+        continue-on-error: true
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.OCI_RUNNER_APP_ID }}
+          private-key: ${{ secrets.OCI_RUNNER_APP_PRIVATE_KEY }}
+          owner: lime985340
+          permission-administration: read
+
+      - name: Select a runner from current monthly usage
+        id: usage
+        if: ${{ steps.fork.outcome != 'success' }}
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          HOSTED_MINUTES_LIMIT: "1850"
+        run: |
+          set -eu
+          selected_runner=oci-ci
+          used_minutes=unknown
+
+          if [ -n "$GH_TOKEN" ]; then
+            year="$(date -u +%Y)"
+            month="$(date -u +%m | sed 's/^0//')"
+            endpoint="https://api.github.com/orgs/lime985340/settings/billing/usage/summary?year=${year}&month=${month}"
+            if response="$(curl --fail --silent --show-error --location \
+              --retry 2 --retry-all-errors \
+              -H 'Accept: application/vnd.github+json' \
+              -H 'X-GitHub-Api-Version: 2026-03-10' \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              "$endpoint" 2>/dev/null)"; then
+              if parsed_minutes="$(printf '%s' "$response" | jq -er '
+                [.usageItems[]?
+                  | select((.product | ascii_downcase) == "actions" and ((.sku // "") | ascii_downcase | contains("linux")))
+                  | (.grossQuantity // 0)]
+                | add // 0
+              ' 2>/dev/null)"; then
+                used_minutes="$parsed_minutes"
+                if awk -v used="$used_minutes" -v limit="$HOSTED_MINUTES_LIMIT" 'BEGIN { exit !(used >= limit) }'; then
+                  selected_runner=oci-ci
+                else
+                  selected_runner=ubuntu-latest
+                fi
+              fi
+            fi
+          fi
+
+          echo "runner=$selected_runner" >> "$GITHUB_OUTPUT"
+          echo "usage_minutes=$used_minutes" >> "$GITHUB_OUTPUT"
+          echo "GitHub-hosted Linux Actions usage: $used_minutes minutes; runner: $selected_runner"

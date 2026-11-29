@@ -9,6 +9,7 @@ spec:
   description: Platform services that are deployed independently in OCI Osaka.
   sourceRepos:
     - https://github.com/lime985340/platform-gitops.git
+    - ghcr.io/actions/actions-runner-controller-charts
     - https://maven.ontotext.com/repository/helm-public/
     - code.forgejo.org/forgejo-helm
   destinations:
@@ -20,9 +21,19 @@ spec:
       server: https://kubernetes.default.svc
     - namespace: forgejo
       server: https://kubernetes.default.svc
+    - namespace: arc-systems
+      server: https://kubernetes.default.svc
+    - namespace: arc-runners
+      server: https://kubernetes.default.svc
   clusterResourceWhitelist:
     - group: ""
       kind: Namespace
+    - group: apiextensions.k8s.io
+      kind: CustomResourceDefinition
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRole
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRoleBinding
   namespaceResourceWhitelist:
     - group: "*"
       kind: "*"

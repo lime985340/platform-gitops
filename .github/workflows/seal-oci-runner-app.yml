@@ -6,6 +6,7 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  id-token: write
 
 jobs:
   seal:
@@ -16,36 +17,71 @@ jobs:
           ref: codex/github-actions-auto-fallback
           token: ${{ secrets.PLATFORM_GITOPS_TOKEN }}
 
-      - name: Require the runner app secrets
+      - name: Require GitOps sealing credentials and Google Cloud settings
         env:
-          OCI_RUNNER_APP_ID: ${{ secrets.OCI_RUNNER_APP_ID }}
-          OCI_RUNNER_APP_INSTALLATION_ID: ${{ secrets.OCI_RUNNER_APP_INSTALLATION_ID }}
-          OCI_RUNNER_APP_PRIVATE_KEY: ${{ secrets.OCI_RUNNER_APP_PRIVATE_KEY }}
-          SEALED_SECRETS_CERT_CONTENT: ${{ secrets.SEALED_SECRETS_CERT_CONTENT }}
+          SEALED_SECRETS_CERT_CONTENT: ${{ secrets.SEALED_SECRETS_CERT }}
           PLATFORM_GITOPS_TOKEN: ${{ secrets.PLATFORM_GITOPS_TOKEN }}
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          GCP_WIF_PROVIDER: ${{ vars.GCP_WIF_PROVIDER }}
+          GCP_SERVICE_ACCOUNT: ${{ vars.GCP_SERVICE_ACCOUNT }}
         run: |
           set -eu
-          : "${OCI_RUNNER_APP_ID:?Missing OCI_RUNNER_APP_ID organization secret}"
-          : "${OCI_RUNNER_APP_INSTALLATION_ID:?Missing OCI_RUNNER_APP_INSTALLATION_ID organization secret}"
-          : "${OCI_RUNNER_APP_PRIVATE_KEY:?Missing OCI_RUNNER_APP_PRIVATE_KEY organization secret}"
           : "${SEALED_SECRETS_CERT_CONTENT:?Missing Sealed Secrets certificate}"
           : "${PLATFORM_GITOPS_TOKEN:?Missing GitOps repository token}"
+          : "${GCP_PROJECT_ID:?Missing GCP_PROJECT_ID repository variable}"
+          : "${GCP_WIF_PROVIDER:?Missing GCP_WIF_PROVIDER repository variable}"
+          : "${GCP_SERVICE_ACCOUNT:?Missing GCP_SERVICE_ACCOUNT repository variable}"
 
-      - name: Create a short-lived runner-group token
-        id: runner-group-token
-        uses: actions/create-github-app-token@v3
+      - name: Authenticate to Google Cloud with GitHub OIDC
+        id: gcp-auth
+        uses: google-github-actions/auth@v3
         with:
-          app-id: ${{ secrets.OCI_RUNNER_APP_ID }}
-          private-key: ${{ secrets.OCI_RUNNER_APP_PRIVATE_KEY }}
-          owner: lime985340
-          permission-self-hosted-runners: write
-          permission-metadata: read
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          token_format: access_token
+          create_credentials_file: false
 
       - name: Restrict the OCI runner group to CI repositories
         env:
-          GH_TOKEN: ${{ steps.runner-group-token.outputs.token }}
+          GCP_ACCESS_TOKEN: ${{ steps.gcp-auth.outputs.access_token }}
         run: |
           set -eu
+          umask 077
+          bundle="$RUNNER_TEMP/oci-runner-app.json"
+          response="$RUNNER_TEMP/oci-runner-app-secret.json"
+          app_token_response="$RUNNER_TEMP/oci-runner-app-token.json"
+          private_key="$RUNNER_TEMP/oci-runner-app.pem"
+          trap 'rm -f "$bundle" "$response" "$app_token_response" "$private_key"' EXIT
+          curl --fail --silent --show-error --max-time 30 \
+            -H "Authorization: Bearer ${GCP_ACCESS_TOKEN}" \
+            --output "$response" \
+            'https://secretmanager.googleapis.com/v1/projects/lime985340/secrets/github-actions-oci-runner-app/versions/latest:access'
+          jq -er '.payload.data' "$response" | base64 --decode > "$bundle"
+          jq -e '(.app_id | type == "string" and length > 0) and (.installation_id | type == "string" and length > 0) and (.private_key | type == "string" and length > 0)' "$bundle" >/dev/null
+          app_id="$(jq -er '.app_id' "$bundle")"
+          installation_id="$(jq -er '.installation_id' "$bundle")"
+          jq -er '.private_key' "$bundle" > "$private_key"
+          chmod 600 "$private_key"
+          base64url() {
+            openssl base64 -A | tr '+/' '-_' | tr -d '='
+          }
+          issued_at="$(date +%s)"
+          jwt_header="$(printf '%s' '{"alg":"RS256","typ":"JWT"}' | base64url)"
+          jwt_payload="$(printf '{"iat":%s,"exp":%s,"iss":"%s"}' "$((issued_at - 60))" "$((issued_at + 540))" "$app_id" | base64url)"
+          jwt_signature="$(printf '%s' "${jwt_header}.${jwt_payload}" | openssl dgst -binary -sha256 -sign "$private_key" | base64url)"
+          app_jwt="${jwt_header}.${jwt_payload}.${jwt_signature}"
+          curl --fail --silent --show-error --max-time 30 --request POST \
+            -H 'Accept: application/vnd.github+json' \
+            -H 'X-GitHub-Api-Version: 2026-03-10' \
+            -H "Authorization: Bearer ${app_jwt}" \
+            -H 'Content-Type: application/json' \
+            --data '{"permissions":{"organization_self_hosted_runners":"write"}}' \
+            --output "$app_token_response" \
+            "https://api.github.com/app/installations/${installation_id}/access_tokens"
+          GH_TOKEN="$(jq -er '.token' "$app_token_response")"
+          echo "::add-mask::${GH_TOKEN}"
+          export GH_TOKEN
           group_id="$(gh api --paginate orgs/lime985340/actions/runner-groups \
             --jq '.runner_groups[] | select(.name == "oci-ci") | .id' | head -n 1)"
           if [ -z "$group_id" ]; then
@@ -96,25 +132,34 @@ jobs:
 
       - name: Seal the app credentials for the runner namespace
         env:
-          OCI_RUNNER_APP_ID: ${{ secrets.OCI_RUNNER_APP_ID }}
-          OCI_RUNNER_APP_INSTALLATION_ID: ${{ secrets.OCI_RUNNER_APP_INSTALLATION_ID }}
-          OCI_RUNNER_APP_PRIVATE_KEY: ${{ secrets.OCI_RUNNER_APP_PRIVATE_KEY }}
-          SEALED_SECRETS_CERT_CONTENT: ${{ secrets.SEALED_SECRETS_CERT_CONTENT }}
+          GCP_ACCESS_TOKEN: ${{ steps.gcp-auth.outputs.access_token }}
+          SEALED_SECRETS_CERT_CONTENT: ${{ secrets.SEALED_SECRETS_CERT }}
         run: |
           set -eu
           umask 077
+          bundle="$RUNNER_TEMP/oci-runner-app.json"
+          response="$RUNNER_TEMP/oci-runner-app-secret.json"
           cert="$RUNNER_TEMP/sealed-secrets.crt"
           sealed_secret='clusters/oci-osaka/argocd/applications/arc-runner-secret.yaml'
+          trap 'rm -f "$bundle" "$response" "$cert"' EXIT
+          curl --fail --silent --show-error --max-time 30 \
+            -H "Authorization: Bearer ${GCP_ACCESS_TOKEN}" \
+            --output "$response" \
+            'https://secretmanager.googleapis.com/v1/projects/lime985340/secrets/github-actions-oci-runner-app/versions/latest:access'
+          jq -er '.payload.data' "$response" | base64 --decode > "$bundle"
+          jq -e '(.app_id | type == "string" and length > 0) and (.installation_id | type == "string" and length > 0) and (.private_key | type == "string" and length > 0)' "$bundle" >/dev/null
           printf '%s\n' "$SEALED_SECRETS_CERT_CONTENT" > "$cert"
-          python3 - <<'PY' | kubeseal --scope strict --cert "$cert" --format yaml > "$sealed_secret"
+          OCI_RUNNER_APP_PAYLOAD_FILE="$bundle" python3 - <<'PY' | kubeseal --scope strict --cert "$cert" --format yaml > "$sealed_secret"
           import base64
           import json
           import os
 
+          with open(os.environ["OCI_RUNNER_APP_PAYLOAD_FILE"], encoding="utf-8") as payload_file:
+              app = json.load(payload_file)
           values = {
-              "github_app_id": os.environ["OCI_RUNNER_APP_ID"],
-              "github_app_installation_id": os.environ["OCI_RUNNER_APP_INSTALLATION_ID"],
-              "github_app_private_key": os.environ["OCI_RUNNER_APP_PRIVATE_KEY"],
+              "github_app_id": app["app_id"],
+              "github_app_installation_id": app["installation_id"],
+              "github_app_private_key": app["private_key"],
           }
           secret = {
               "apiVersion": "v1",
@@ -132,7 +177,6 @@ jobs:
           }
           print(json.dumps(secret))
           PY
-          rm -f "$cert"
 
       - name: Commit and open a GitOps pull request
         env:

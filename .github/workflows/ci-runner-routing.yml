@@ -13,6 +13,9 @@ on:
 jobs:
   route:
     runs-on: oci-ci
+    permissions:
+      contents: read
+      id-token: write
     outputs:
       runner: ${{ steps.fork.outputs.runner || steps.usage.outputs.runner }}
       usage_minutes: ${{ steps.usage.outputs.usage_minutes || 'not-read' }}
@@ -22,49 +25,100 @@ jobs:
         if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
         run: echo 'runner=ubuntu-latest' >> "$GITHUB_OUTPUT"
 
-      - name: Create a short-lived organization token
-        id: app-token
+      - uses: actions/checkout@v4
+        if: ${{ steps.fork.outcome != 'success' }}
+        with:
+          persist-credentials: false
+
+      - name: Authenticate to Google Cloud with GitHub OIDC
+        id: gcp-auth
         if: ${{ steps.fork.outcome != 'success' }}
         continue-on-error: true
-        uses: actions/create-github-app-token@v3
+        uses: google-github-actions/auth@v3
         with:
-          app-id: ${{ secrets.OCI_RUNNER_APP_ID }}
-          private-key: ${{ secrets.OCI_RUNNER_APP_PRIVATE_KEY }}
-          owner: lime985340
-          permission-administration: read
+          project_id: lime985340
+          workload_identity_provider: projects/1063564279744/locations/global/workloadIdentityPools/github-actions/providers/github-oci-runner
+          service_account: github-actions-runner-router@lime985340.iam.gserviceaccount.com
+          token_format: access_token
+          create_credentials_file: false
 
       - name: Select a runner from current monthly usage
         id: usage
         if: ${{ steps.fork.outcome != 'success' }}
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GCP_ACCESS_TOKEN: ${{ steps.gcp-auth.outputs.access_token }}
           HOSTED_MINUTES_LIMIT: "1850"
         run: |
           set -eu
           selected_runner=oci-ci
           used_minutes=unknown
+          secret_response="$RUNNER_TEMP/oci-runner-app-secret.json"
+          app_credentials="$RUNNER_TEMP/oci-runner-app.json"
+          private_key="$RUNNER_TEMP/oci-runner-app.pem"
+          app_token_response="$RUNNER_TEMP/oci-runner-app-token.json"
+          usage_response="$RUNNER_TEMP/github-actions-usage.json"
+          trap 'rm -f "$secret_response" "$app_credentials" "$private_key" "$app_token_response" "$usage_response"' EXIT
 
-          if [ -n "$GH_TOKEN" ]; then
-            year="$(date -u +%Y)"
-            month="$(date -u +%m | sed 's/^0//')"
-            endpoint="https://api.github.com/orgs/lime985340/settings/billing/usage/summary?year=${year}&month=${month}"
-            if response="$(curl --fail --silent --show-error --location \
-              --retry 2 --retry-all-errors \
-              -H 'Accept: application/vnd.github+json' \
-              -H 'X-GitHub-Api-Version: 2026-03-10' \
-              -H "Authorization: Bearer ${GH_TOKEN}" \
-              "$endpoint" 2>/dev/null)"; then
-              if parsed_minutes="$(printf '%s' "$response" | jq -er '
-                [.usageItems[]?
-                  | select((.product | ascii_downcase) == "actions" and ((.sku // "") | ascii_downcase | contains("linux")))
-                  | (.grossQuantity // 0)]
-                | add // 0
-              ' 2>/dev/null)"; then
-                used_minutes="$parsed_minutes"
-                if awk -v used="$used_minutes" -v limit="$HOSTED_MINUTES_LIMIT" 'BEGIN { exit !(used >= limit) }'; then
-                  selected_runner=oci-ci
-                else
-                  selected_runner=ubuntu-latest
+          if [ -n "$GCP_ACCESS_TOKEN" ] && curl --fail --silent --show-error --max-time 30 \
+            -H "Authorization: Bearer ${GCP_ACCESS_TOKEN}" \
+            "https://secretmanager.googleapis.com/v1/projects/lime985340/secrets/github-actions-oci-runner-app/versions/latest:access" \
+            --output "$secret_response" 2>/dev/null; then
+            if jq -er '.payload.data' "$secret_response" | base64 --decode > "$app_credentials" 2>/dev/null \
+              && jq -e '(.app_id | type == "string" and length > 0) and (.installation_id | type == "string" and length > 0) and (.private_key | type == "string" and length > 0)' "$app_credentials" >/dev/null 2>&1; then
+              chmod 600 "$app_credentials"
+              app_id="$(jq -er '.app_id' "$app_credentials")"
+              installation_id="$(jq -er '.installation_id' "$app_credentials")"
+              jq -er '.private_key' "$app_credentials" > "$private_key"
+              chmod 600 "$private_key"
+
+              base64url() {
+                openssl base64 -A | tr '+/' '-_' | tr -d '='
+              }
+              issued_at="$(date +%s)"
+              expires_at="$((issued_at + 540))"
+              jwt_header="$(printf '%s' '{"alg":"RS256","typ":"JWT"}' | base64url)"
+              jwt_payload="$(printf '{"iat":%s,"exp":%s,"iss":"%s"}' "$((issued_at - 60))" "$expires_at" "$app_id" | base64url)"
+              jwt_signature="$(printf '%s' "${jwt_header}.${jwt_payload}" | openssl dgst -binary -sha256 -sign "$private_key" | base64url)"
+              app_jwt="${jwt_header}.${jwt_payload}.${jwt_signature}"
+
+              if curl --fail --silent --show-error --max-time 30 --request POST \
+                -H 'Accept: application/vnd.github+json' \
+                -H 'X-GitHub-Api-Version: 2026-03-10' \
+                -H "Authorization: Bearer ${app_jwt}" \
+                -H 'Content-Type: application/json' \
+                --data '{"permissions":{"organization_administration":"read"}}' \
+                "https://api.github.com/app/installations/${installation_id}/access_tokens" \
+                --output "$app_token_response" 2>/dev/null; then
+                gh_token="$(jq -er '.token' "$app_token_response" 2>/dev/null || true)"
+              else
+                gh_token=''
+              fi
+            else
+              gh_token=''
+            fi
+
+            if [ -n "${gh_token:-}" ]; then
+              year="$(date -u +%Y)"
+              month="$(date -u +%m | sed 's/^0//')"
+              endpoint="https://api.github.com/orgs/lime985340/settings/billing/usage/summary?year=${year}&month=${month}"
+              if curl --fail --silent --show-error --location \
+                --retry 2 --retry-all-errors \
+                -H 'Accept: application/vnd.github+json' \
+                -H 'X-GitHub-Api-Version: 2026-03-10' \
+                -H "Authorization: Bearer ${gh_token}" \
+                "$endpoint" --output "$usage_response" 2>/dev/null; then
+                if parsed_minutes="$(jq -er '
+                  [.usageItems[]?
+                    | select((.product | ascii_downcase) == "actions" and ((.sku // "") | ascii_downcase | contains("linux")))
+                    | (.grossQuantity // 0)]
+                  | add // 0
+                ' "$usage_response" 2>/dev/null)"; then
+                  used_minutes="$parsed_minutes"
+                  if awk -v used="$used_minutes" -v limit="$HOSTED_MINUTES_LIMIT" 'BEGIN { exit !(used >= limit) }'; then
+                    selected_runner=oci-ci
+                  else
+                    selected_runner=ubuntu-latest
+                  fi
                 fi
               fi
             fi

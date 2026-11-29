@@ -1,0 +1,196 @@
+name: Seal OCI GitHub runner app credentials
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  id-token: write
+
+jobs:
+  seal:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: codex/github-actions-auto-fallback
+          token: ${{ secrets.PLATFORM_GITOPS_TOKEN }}
+
+      - name: Require GitOps sealing credentials and Google Cloud settings
+        env:
+          SEALED_SECRETS_CERT_CONTENT: ${{ secrets.SEALED_SECRETS_CERT }}
+          PLATFORM_GITOPS_TOKEN: ${{ secrets.PLATFORM_GITOPS_TOKEN }}
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+        run: |
+          set -eu
+          : "${SEALED_SECRETS_CERT_CONTENT:?Missing Sealed Secrets certificate}"
+          : "${PLATFORM_GITOPS_TOKEN:?Missing GitOps repository token}"
+          : "${GCP_PROJECT_ID:?Missing GCP_PROJECT_ID repository variable}"
+
+      - name: Authenticate to Google Cloud with GitHub OIDC
+        id: gcp-auth
+        uses: google-github-actions/auth@v3
+        with:
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+          workload_identity_provider: projects/1063564279744/locations/global/workloadIdentityPools/github-actions/providers/github-oci-runner-seal
+          service_account: github-actions-runner-router@lime985340.iam.gserviceaccount.com
+          token_format: access_token
+          create_credentials_file: false
+
+      - name: Restrict the OCI runner group to CI repositories
+        env:
+          GCP_ACCESS_TOKEN: ${{ steps.gcp-auth.outputs.access_token }}
+        run: |
+          set -eu
+          umask 077
+          bundle="$RUNNER_TEMP/oci-runner-app.json"
+          response="$RUNNER_TEMP/oci-runner-app-secret.json"
+          app_token_response="$RUNNER_TEMP/oci-runner-app-token.json"
+          private_key="$RUNNER_TEMP/oci-runner-app.pem"
+          trap 'rm -f "$bundle" "$response" "$app_token_response" "$private_key"' EXIT
+          curl --fail --silent --show-error --max-time 30 \
+            -H "Authorization: Bearer ${GCP_ACCESS_TOKEN}" \
+            --output "$response" \
+            'https://secretmanager.googleapis.com/v1/projects/lime985340/secrets/github-actions-oci-runner-app/versions/latest:access'
+          jq -er '.payload.data' "$response" | base64 --decode > "$bundle"
+          jq -e '(.app_id | type == "string" and length > 0) and (.installation_id | type == "string" and length > 0) and (.private_key | type == "string" and length > 0)' "$bundle" >/dev/null
+          app_id="$(jq -er '.app_id' "$bundle")"
+          installation_id="$(jq -er '.installation_id' "$bundle")"
+          jq -er '.private_key' "$bundle" > "$private_key"
+          chmod 600 "$private_key"
+          base64url() {
+            openssl base64 -A | tr '+/' '-_' | tr -d '='
+          }
+          issued_at="$(date +%s)"
+          jwt_header="$(printf '%s' '{"alg":"RS256","typ":"JWT"}' | base64url)"
+          jwt_payload="$(printf '{"iat":%s,"exp":%s,"iss":"%s"}' "$((issued_at - 60))" "$((issued_at + 540))" "$app_id" | base64url)"
+          jwt_signature="$(printf '%s' "${jwt_header}.${jwt_payload}" | openssl dgst -binary -sha256 -sign "$private_key" | base64url)"
+          app_jwt="${jwt_header}.${jwt_payload}.${jwt_signature}"
+          curl --fail --silent --show-error --max-time 30 --request POST \
+            -H 'Accept: application/vnd.github+json' \
+            -H 'X-GitHub-Api-Version: 2026-03-10' \
+            -H "Authorization: Bearer ${app_jwt}" \
+            -H 'Content-Type: application/json' \
+            --data '{"permissions":{"organization_self_hosted_runners":"write"}}' \
+            --output "$app_token_response" \
+            "https://api.github.com/app/installations/${installation_id}/access_tokens"
+          GH_TOKEN="$(jq -er '.token' "$app_token_response")"
+          echo "::add-mask::${GH_TOKEN}"
+          export GH_TOKEN
+          group_id="$(gh api --paginate orgs/lime985340/actions/runner-groups \
+            --jq '.runner_groups[] | select(.name == "oci-ci") | .id' | head -n 1)"
+          if [ -z "$group_id" ]; then
+            group_id="$(gh api --method POST orgs/lime985340/actions/runner-groups \
+              -f name=oci-ci \
+              -f visibility=selected \
+              -F allows_public_repositories=false \
+              -F selected_repository_ids[]=1416639509 \
+              -F selected_repository_ids[]=1416639427 \
+              -F selected_repository_ids[]=1416639361 \
+              -F selected_repository_ids[]=1416639286 \
+              -F selected_repository_ids[]=1416639126 \
+              -F selected_repository_ids[]=1416639222 \
+              -F selected_repository_ids[]=1425346772 \
+              -F selected_repository_ids[]=1425347601 \
+              -F selected_repository_ids[]=1425334890 \
+              --jq '.id')"
+          else
+            gh api --method PATCH "orgs/lime985340/actions/runner-groups/$group_id" \
+              -f name=oci-ci -f visibility=selected -F allows_public_repositories=false >/dev/null
+            current_ids="$(gh api --paginate \
+              "orgs/lime985340/actions/runner-groups/$group_id/repositories" \
+              --jq '.repositories[]?.id')"
+            for repository_id in $current_ids; do
+              case "$repository_id" in
+                1416639509|1416639427|1416639361|1416639286|1416639126|1416639222|1425346772|1425347601|1425334890) ;;
+                *) gh api --method DELETE \
+                  "orgs/lime985340/actions/runner-groups/$group_id/repositories/$repository_id" >/dev/null ;;
+              esac
+            done
+            for repository_id in 1416639509 1416639427 1416639361 1416639286 1416639126 1416639222 1425346772 1425347601 1425334890; do
+              gh api --method PUT \
+                "orgs/lime985340/actions/runner-groups/$group_id/repositories/$repository_id" >/dev/null
+            done
+          fi
+
+      - name: Install kubeseal
+        run: |
+          set -eu
+          version='0.38.1'
+          archive="kubeseal-${version}-linux-amd64.tar.gz"
+          expected_sha256='71791ebf0c26675927153e7c2a4418ae769db27084931d24dee2ac58a3c76c2d'
+          curl --fail --silent --show-error --location --output "$RUNNER_TEMP/$archive" \
+            "https://github.com/bitnami/sealed-secrets/releases/download/v${version}/${archive}"
+          printf '%s  %s\n' "$expected_sha256" "$RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" kubeseal
+          sudo install -m 0755 "$RUNNER_TEMP/kubeseal" /usr/local/bin/kubeseal
+
+      - name: Seal the app credentials for the runner namespace
+        env:
+          GCP_ACCESS_TOKEN: ${{ steps.gcp-auth.outputs.access_token }}
+          SEALED_SECRETS_CERT_CONTENT: ${{ secrets.SEALED_SECRETS_CERT }}
+        run: |
+          set -eu
+          umask 077
+          bundle="$RUNNER_TEMP/oci-runner-app.json"
+          response="$RUNNER_TEMP/oci-runner-app-secret.json"
+          cert="$RUNNER_TEMP/sealed-secrets.crt"
+          sealed_secret='clusters/oci-osaka/argocd/applications/arc-runner-secret.yaml'
+          trap 'rm -f "$bundle" "$response" "$cert"' EXIT
+          curl --fail --silent --show-error --max-time 30 \
+            -H "Authorization: Bearer ${GCP_ACCESS_TOKEN}" \
+            --output "$response" \
+            'https://secretmanager.googleapis.com/v1/projects/lime985340/secrets/github-actions-oci-runner-app/versions/latest:access'
+          jq -er '.payload.data' "$response" | base64 --decode > "$bundle"
+          jq -e '(.app_id | type == "string" and length > 0) and (.installation_id | type == "string" and length > 0) and (.private_key | type == "string" and length > 0)' "$bundle" >/dev/null
+          printf '%s\n' "$SEALED_SECRETS_CERT_CONTENT" > "$cert"
+          OCI_RUNNER_APP_PAYLOAD_FILE="$bundle" python3 - <<'PY' | kubeseal --scope strict --cert "$cert" --format yaml > "$sealed_secret"
+          import base64
+          import json
+          import os
+
+          with open(os.environ["OCI_RUNNER_APP_PAYLOAD_FILE"], encoding="utf-8") as payload_file:
+              app = json.load(payload_file)
+          values = {
+              "github_app_id": app["app_id"],
+              "github_app_installation_id": app["installation_id"],
+              "github_app_private_key": app["private_key"],
+          }
+          secret = {
+              "apiVersion": "v1",
+              "kind": "Secret",
+              "metadata": {
+                  "name": "arc-github-app",
+                  "namespace": "arc-runners",
+                  "annotations": {"argocd.argoproj.io/sync-wave": "-4"},
+              },
+              "type": "Opaque",
+              "data": {
+                  key: base64.b64encode(value.encode()).decode()
+                  for key, value in values.items()
+              },
+          }
+          print(json.dumps(secret))
+          PY
+
+      - name: Commit and open a GitOps pull request
+        env:
+          GH_TOKEN: ${{ secrets.PLATFORM_GITOPS_TOKEN }}
+        run: |
+          set -eu
+          git add clusters/oci-osaka/argocd/applications/arc-runner-secret.yaml
+          if ! git diff --cached --quiet; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit -m 'chore: seal OCI GitHub runner app credentials'
+            git push origin HEAD:codex/github-actions-auto-fallback
+          fi
+          pull_request_url="$(gh pr list --repo lime985340/platform-gitops --head codex/github-actions-auto-fallback --state open --json url --jq '.[0].url // empty')"
+          if [ -z "$pull_request_url" ]; then
+            gh pr create --repo lime985340/platform-gitops --base main --head codex/github-actions-auto-fallback \
+              --title 'ci: add quota-aware OCI GitHub Actions runner' \
+              --body 'Adds an ephemeral OCI runner scale set, shared quota-based runner selection, and the encrypted GitHub App credentials ARC needs.'
+          else
+            echo "Updated existing pull request: $pull_request_url"
+          fi

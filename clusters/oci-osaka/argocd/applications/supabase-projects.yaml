@@ -149,6 +149,13 @@ spec:
                 spec:
                   nodeSelector:
                     kubernetes.io/arch: arm64
+                  containers:
+                    - name: edge-runtime
+                      resources:
+                        requests:
+                          memory: 512Mi
+                        limits:
+                          memory: 2Gi
 
             envoy:
               pod:

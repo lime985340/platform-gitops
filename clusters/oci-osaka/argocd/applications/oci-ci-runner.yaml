@@ -18,6 +18,9 @@ spec:
         githubConfigSecret: arc-github-app
         runnerGroup: oci-ci
         runnerScaleSetName: oci-ci
+        controllerServiceAccount:
+          namespace: arc-systems
+          name: actions-runner-controller-gha-rs-controller
         minRunners: 0
         maxRunners: 1
 

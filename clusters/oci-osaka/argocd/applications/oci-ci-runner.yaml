@@ -31,32 +31,6 @@ spec:
                 volumeMounts:
                   - name: dind-externals
                     mountPath: /home/runner/tmpDir
-            containers:
-              - name: runner
-                image: ghcr.io/actions/actions-runner:2.338.2@sha256:6d0b2d80d80f143f77dcb676e50920100bbb547e39e883454d57f45ab8c31300
-                command: ["/home/runner/run.sh"]
-                env:
-                  - name: DOCKER_HOST
-                    value: unix:///var/run/docker.sock
-                  - name: RUNNER_WAIT_FOR_DOCKER_IN_SECONDS
-                    value: "120"
-                securityContext:
-                  allowPrivilegeEscalation: false
-                  capabilities:
-                    drop:
-                      - ALL
-                resources:
-                  requests:
-                    cpu: "1"
-                    memory: 2Gi
-                  limits:
-                    cpu: "2"
-                    memory: 3Gi
-                volumeMounts:
-                  - name: work
-                    mountPath: /home/runner/_work
-                  - name: dind-sock
-                    mountPath: /var/run
               - name: dind
                 image: docker:29.8.0-dind
                 args:
@@ -88,6 +62,32 @@ spec:
                     mountPath: /var/run
                   - name: dind-externals
                     mountPath: /home/runner/externals
+            containers:
+              - name: runner
+                image: ghcr.io/actions/actions-runner:2.338.2@sha256:6d0b2d80d80f143f77dcb676e50920100bbb547e39e883454d57f45ab8c31300
+                command: ["/home/runner/run.sh"]
+                env:
+                  - name: DOCKER_HOST
+                    value: unix:///var/run/docker.sock
+                  - name: RUNNER_WAIT_FOR_DOCKER_IN_SECONDS
+                    value: "120"
+                securityContext:
+                  allowPrivilegeEscalation: false
+                  capabilities:
+                    drop:
+                      - ALL
+                resources:
+                  requests:
+                    cpu: "1"
+                    memory: 2Gi
+                  limits:
+                    cpu: "2"
+                    memory: 3Gi
+                volumeMounts:
+                  - name: work
+                    mountPath: /home/runner/_work
+                  - name: dind-sock
+                    mountPath: /var/run
             volumes:
               - name: work
                 emptyDir: {}

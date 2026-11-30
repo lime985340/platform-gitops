@@ -19,6 +19,20 @@ data:
     hs.status = "Healthy"
     hs.message = "Ingress routing is managed by Traefik and Cloudflare Tunnel"
     return hs
+  resource.customizations.health.PersistentVolumeClaim: |-
+    hs = {}
+    hs.status = "Progressing"
+    hs.message = "Waiting for PVC to bind"
+    if obj.status ~= nil then
+      if obj.status.phase == "Bound" then
+        hs.status = "Healthy"
+        hs.message = "PVC is bound"
+      elseif obj.status.phase == "Lost" then
+        hs.status = "Degraded"
+        hs.message = "PVC is lost"
+      end
+    end
+    return hs
   resource.customizations.ignoreResourceUpdates.ConfigMap: |
     jqPathExpressions:
       - '.metadata.annotations."cluster-autoscaler.kubernetes.io/last-updated"'

@@ -11,13 +11,15 @@ metadata:
 data:
   resource.customizations.health.networking.k8s.io_Ingress: |-
     hs = {}
-    if obj.spec == nil or obj.spec.rules == nil or #obj.spec.rules == 0 then
+    local hasRules = obj.spec ~= nil and obj.spec.rules ~= nil and #obj.spec.rules > 0
+    local hasDefaultBackend = obj.spec ~= nil and obj.spec.defaultBackend ~= nil
+    if not hasRules and not hasDefaultBackend then
       hs.status = "Progressing"
-      hs.message = "Ingress has no routing rules"
+      hs.message = "Ingress has no routing rules or default backend"
       return hs
     end
     hs.status = "Healthy"
-    hs.message = "Ingress routing is managed by Traefik and Cloudflare Tunnel"
+    hs.message = "Ingress has backend routing configured"
     return hs
   resource.customizations.health.PersistentVolumeClaim: |-
     hs = {}

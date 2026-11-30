@@ -100,7 +100,7 @@ jobs:
             if [ -n "${gh_token:-}" ]; then
               year="$(date -u +%Y)"
               month="$(date -u +%m | sed 's/^0//')"
-              endpoint="https://api.github.com/orgs/lime985340/settings/billing/usage/summary?year=${year}&month=${month}"
+              endpoint="https://api.github.com/organizations/lime985340/settings/billing/usage/summary?year=${year}&month=${month}"
               if curl --fail --silent --show-error --location \
                 --retry 2 --retry-all-errors \
                 -H 'Accept: application/vnd.github+json' \

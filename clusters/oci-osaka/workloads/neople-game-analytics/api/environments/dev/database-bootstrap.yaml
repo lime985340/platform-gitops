@@ -31,10 +31,10 @@ data:
                 continue
             statement.append(line)
             if stripped.endswith(";"):
-                connection.execute("\\n".join(statement).removesuffix(";"))
+                connection.execute("\n".join(statement).removesuffix(";"))
                 statement = []
         if statement:
-            connection.execute("\\n".join(statement))
+            connection.execute("\n".join(statement))
 
     with psycopg.connect(database_url) as connection:
         apply_sql_file(connection, Path("/app/sql/01_schema.sql"))

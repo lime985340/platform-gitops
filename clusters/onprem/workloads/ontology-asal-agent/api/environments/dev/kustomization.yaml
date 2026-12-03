@@ -16,7 +16,7 @@ resources:
 images:
   - name: ghcr.io/lime985340/ontology-asal-agent-api
     newName: ghcr.io/lime985340/ontology-asal-agent-api
-    newTag: 841c4e828a43abd04385e26ef7ed45cd176d7e8c
+    newTag: 53b40069887b9c7a4840fc8a4efc85f44e727fa6
 configMapGenerator:
   - name: ontology-asal-agent-config
     literals:

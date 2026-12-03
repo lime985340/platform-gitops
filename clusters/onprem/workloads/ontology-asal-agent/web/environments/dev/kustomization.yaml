@@ -16,4 +16,4 @@ resources:
 images:
   - name: ghcr.io/lime985340/ontology-asal-agent-web
     newName: ghcr.io/lime985340/ontology-asal-agent-web
-    newTag: c2b104d88ca954bcfbc66f56a9430af584e099af
+    newTag: 0407db1964167d93b10408f333b99e2b82b66443

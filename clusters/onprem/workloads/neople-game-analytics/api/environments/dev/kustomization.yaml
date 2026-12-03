@@ -16,4 +16,4 @@ resources:
 images:
   - name: ghcr.io/lime985340/neople-game-analytics-api
     newName: ghcr.io/lime985340/neople-game-analytics-api
-    newTag: 533376959416dcf61dc659cd6c02b01f6a21afb2
+    newTag: 17dbc674ba54afd02d724d8024e7fa457c8d2643

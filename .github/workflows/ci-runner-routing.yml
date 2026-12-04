@@ -120,10 +120,18 @@ jobs:
               "$endpoint" --output "$usage_response" --write-out '%{http_code}' 2>/dev/null || true)"
             if [ "$usage_http" = "200" ]; then
               if parsed_minutes="$(jq -er '
-                [.usageItems[]?
-                  | select((.product | ascii_downcase) == "actions" and ((.sku // "") | ascii_downcase | contains("linux")))
-                  | (.grossQuantity // 0)]
-                | add // 0
+                if (.usageItems | type) != "array" then
+                  error("usageItems must be an array")
+                else
+                  [.usageItems[]
+                    | if (type != "object" or (.product | type) != "string" or (.sku | type) != "string") then
+                        error("invalid usage item")
+                      else . end
+                    | select((.product | ascii_downcase) == "actions" and (.sku | ascii_downcase | contains("linux")))
+                    | .grossQuantity
+                    | if (type != "number" or . < 0) then error("invalid grossQuantity") else . end]
+                  | add // 0
+                end
               ' "$usage_response" 2>/dev/null)"; then
                 used_minutes="$parsed_minutes"
                 usage_parse=valid

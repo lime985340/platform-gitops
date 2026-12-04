@@ -11,6 +11,13 @@ permissions:
   contents: read
 
 jobs:
+  validate-runner-routing:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify runner selection on API failures and usage thresholds
+        run: python3 ci/test-runner-routing.py
+
   validate-manifests:
     runs-on: ubuntu-latest
     container: alpine/k8s:1.31.4

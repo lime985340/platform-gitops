@@ -2,10 +2,6 @@ name: Choose the GitHub Actions runner
 
 on:
   workflow_call:
-    inputs:
-      simulate_usage_api_error:
-        type: boolean
-        default: false
     outputs:
       runner:
         description: GitHub-hosted or OCI runner label selected for this workflow
@@ -53,8 +49,6 @@ jobs:
           GCP_ACCESS_TOKEN: ${{ steps.gcp-auth.outputs.access_token }}
           GCP_AUTH_OUTCOME: ${{ steps.gcp-auth.outcome || 'skipped' }}
           HOSTED_MINUTES_LIMIT: "1850"
-          # Temporary fault injection is restricted to the disposable verification branch.
-          TEST_USAGE_ERROR: ${{ inputs.simulate_usage_api_error && github.repository == 'lime985340/q-interior-api' && github.ref == 'refs/heads/codex/verify-usage-fallback-20261204' }}
         run: |
           set -eu
           selected_runner=oci-ci
@@ -118,9 +112,6 @@ jobs:
             year="$(date -u +%Y)"
             month="$(date -u +%m | sed 's/^0//')"
             endpoint="https://api.github.com/organizations/lime985340/settings/billing/usage/summary?year=${year}&month=${month}"
-            if [ "${TEST_USAGE_ERROR:-false}" = "true" ]; then
-              endpoint="https://api.github.com/organizations/lime985340/settings/billing/usage/invalid-test-endpoint?year=${year}&month=${month}"
-            fi
             usage_http="$(curl --fail --silent --show-error --location \
               --retry 2 --retry-all-errors \
               -H 'Accept: application/vnd.github+json' \

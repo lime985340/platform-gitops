@@ -4,8 +4,8 @@ set -eu
 
 ghcr_scope="${1:-dev}"
 case "$ghcr_scope" in
-  dev|all|oci|q-interior-dev|oci-q-interior-dev|q-interior-prod|atmo-api-dev|atmo-api-prod) ;;
-  *) echo "Usage: $0 [dev|all|oci|q-interior-dev|oci-q-interior-dev|q-interior-prod|atmo-api-dev|atmo-api-prod]" >&2; exit 2 ;;
+  dev|all|oci|q-interior-dev|oci-q-interior-dev|q-interior-prod|oci-q-interior-prod|atmo-api-dev|atmo-api-prod) ;;
+  *) echo "Usage: $0 [dev|all|oci|q-interior-dev|oci-q-interior-dev|q-interior-prod|oci-q-interior-prod|atmo-api-dev|atmo-api-prod]" >&2; exit 2 ;;
 esac
 
 : "${SEALED_SECRETS_CERT:?SEALED_SECRETS_CERT must point to the controller public certificate}"
@@ -144,6 +144,9 @@ case "$ghcr_scope" in
     ;;
   oci-q-interior-dev)
     seal_oci_q_interior_environment dev
+    ;;
+  oci-q-interior-prod)
+    seal_oci_q_interior_environment prod
     ;;
   q-interior-prod)
     seal_q_interior_environment prod

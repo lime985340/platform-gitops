@@ -4,7 +4,7 @@ set -eu
 
 q_secret_scope="${Q_SECRET_SCOPE:-all}"
 case "$q_secret_scope" in
-  all|atmo-api-dev|atmo-api-prod|q-interior-dev|oci-q-interior-dev|q-interior-prod) ;;
+  all|atmo-api-dev|atmo-api-prod|q-interior-dev|oci-q-interior-dev|q-interior-prod|oci-q-interior-prod) ;;
   *) echo "Unsupported Q_SECRET_SCOPE: $q_secret_scope" >&2; exit 1 ;;
 esac
 
@@ -32,7 +32,7 @@ command -v jq >/dev/null 2>&1 || {
 
 needs_gitlab_registry=true
 case "$q_secret_scope" in
-  atmo-api-dev|atmo-api-prod|oci-q-interior-dev) needs_gitlab_registry=false ;;
+  atmo-api-dev|atmo-api-prod|oci-q-interior-dev|oci-q-interior-prod) needs_gitlab_registry=false ;;
 esac
 
 if [ "$needs_gitlab_registry" = true ]; then
@@ -83,6 +83,37 @@ reject_placeholder_file() {
     echo "${variable_name} contains a placeholder; replace it with the real value before sealing" >&2
     exit 1
   fi
+}
+
+update_q_interior_smtp_egress_policy() {
+  environment="$1"
+  env_file="$2"
+  smtp_host="$(awk -F= '
+    $1 == "Q_INTERIOR_SMTP_HOST" {
+      count++
+      sub(/^[^=]*=/, "")
+      value = $0
+    }
+    END {
+      if (count != 1 || value == "") exit 1
+      print value
+    }
+  ' "$env_file")" || {
+    echo "Q_INTERIOR_SMTP_HOST is missing or duplicated; leaving the onprem SMTP policy unchanged"
+    return 0
+  }
+
+  printf '%s' "$smtp_host" | grep -Eq '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$' || {
+    echo "Q_INTERIOR_SMTP_HOST must be a DNS hostname" >&2
+    exit 1
+  }
+  policy="clusters/onprem/platform/policies/allow-q-interior-api-$environment-mail-egress.yaml"
+  test -f "$policy" || {
+    echo "Missing onprem SMTP egress policy: $policy" >&2
+    exit 1
+  }
+  sed -i -E "s/(matchName: ).*/\\1$smtp_host/" "$policy"
+  grep -Fq "matchName: $smtp_host" "$policy"
 }
 
 append_sealed() {
@@ -198,6 +229,7 @@ if [ "$q_secret_scope" = q-interior-dev ]; then
   q_dev_web_output="clusters/onprem/workloads/q-interior/web/environments/dev/sealed-secrets.yaml"
   q_db_env="${Q_INTERIOR_API_DEV_ENV:-}"
   reject_placeholder_file "$q_db_env" "Q_INTERIOR_API_DEV_ENV"
+  update_q_interior_smtp_egress_policy dev "$q_db_env"
   : > "$q_dev_api_output"
   seal_env_secret \
     "$q_dev_api_output" \
@@ -221,6 +253,7 @@ if [ "$q_secret_scope" = q-interior-prod ]; then
   q_db_env="${Q_INTERIOR_API_PROD_ENV:-}"
   : "${q_db_env:?Q_INTERIOR_API_PROD_ENV must be supplied from the GitHub Secret Manager bundle}"
   reject_placeholder_file "$q_db_env" "Q_INTERIOR_API_PROD_ENV"
+  update_q_interior_smtp_egress_policy prod "$q_db_env"
   : > "$q_prod_api_output"
   seal_env_secret \
     "$q_prod_api_output" \
@@ -358,8 +391,12 @@ for q_environment in dev prod; do
   if [ -n "$q_db_env" ]; then
     reject_placeholder_file "$q_db_env" "Q_INTERIOR_API_${q_environment}_ENV"
     q_cluster=onprem
-    if [ "$q_environment" = dev ] && [ "$q_secret_scope" = oci-q-interior-dev ]; then
+    if { [ "$q_environment" = dev ] && [ "$q_secret_scope" = oci-q-interior-dev ]; } || \
+      { [ "$q_environment" = prod ] && [ "$q_secret_scope" = oci-q-interior-prod ]; }; then
       q_cluster=oci-osaka
+    fi
+    if [ "$q_cluster" = onprem ]; then
+      update_q_interior_smtp_egress_policy "$q_environment" "$q_db_env"
     fi
     q_api_output="clusters/$q_cluster/workloads/q-interior/api/environments/$q_environment/sealed-secrets.yaml"
     q_web_output="clusters/$q_cluster/workloads/q-interior/web/environments/$q_environment/sealed-secrets.yaml"

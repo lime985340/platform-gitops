@@ -12,13 +12,16 @@
 ```mermaid
 flowchart LR
   ApiMain[API main CI] --> ApiDev[GHCR dev SHA 이미지]
-  ApiDev --> OciApi[GitOps OCI API dev]
-  ApiRelease[API release tag] --> ApiProd[GitOps onprem API prod PR]
+  ApiDev --> ApiDevTarget[선택된 클러스터 API dev overlay · 기본 OCI]
+  ApiRelease[API release tag] --> ApiProd[선택된 클러스터 API prod PR · 기본 OCI]
   Client[Client web CI] --> Web[GHCR 웹 이미지]
-  Web --> OciWeb[GitOps OCI web overlay]
-  OciApi --> Argo[Argo CD]
-  ApiProd --> Argo
-  OciWeb --> Argo
+  Web --> WebTarget[선택된 클러스터 web overlay · 기본 OCI]
+  ApiDevTarget --> OciRoot[OCI Argo CD root · OCI 경로만 감시]
+  ApiDevTarget --> OnpremRoot[onprem Argo CD root · onprem 경로만 감시]
+  ApiProd --> OciRoot
+  ApiProd --> OnpremRoot
+  WebTarget --> OciRoot
+  WebTarget --> OnpremRoot
   Client[`q-interior-client` CI] --> Mobile[수동 Android/iOS 빌드 · 서명]
   Mobile --> Firebase[Firebase App Distribution]
 ```
@@ -29,9 +32,9 @@ Firebase는 tester 배포입니다. Play Store/App Store 정식 출시는 별도
 
 API 공개 경로는 `/saerom/api/v1`, 서버 내부 경로는 `/api/v1`입니다. 웹 공개 경로는 `/saerom/`입니다. Traefik이 `/saerom`을 제거하고 각 서비스로 보냅니다. Cookie path는 공개 API 경로와 일치합니다.
 
-overlay는 `clusters/oci-osaka/workloads/q-interior/{api,web}/environments/{dev,prod}`와 `clusters/onprem/workloads/q-interior/{api,web}/environments/{dev,prod}`에 있습니다. 기존 ApplicationSet이 자동 발견하므로 별도 앱 ApplicationSet을 만들지 않습니다. GitHub API CI는 dev API를 OCI로, prod API를 onprem으로 보냅니다. Client web CI는 OCI overlay를 사용합니다. 따라서 API prod와 web prod 배포 대상이 서로 다릅니다. 실제 배포 전 대상 일치를 확인해야 합니다.
+overlay는 `clusters/oci-osaka/workloads/q-interior/{api,web}/environments/{dev,prod}`와 `clusters/onprem/workloads/q-interior/{api,web}/environments/{dev,prod}`에 있습니다. OCI Argo CD root는 OCI 경로만, onprem root는 onprem 경로만 자동 발견합니다. GitHub Actions의 `workflow_dispatch`에는 `target_cluster` 선택이 있으며 기본값은 `oci-osaka`입니다. main의 자동 dev 배포와 기본 release 운영 배포는 모두 OCI를 갱신합니다. onprem 배포가 필요하면 해당 실행에서 `onprem`을 선택합니다. API와 웹은 같은 규칙을 씁니다.
 
-리소스 base의 replicas 기본값은 **0**이며, 활성 overlay는 배포 CI가 replicas를 1로 설정합니다. 개발 API는 GitHub CI가 OCI용 GitOps main을 직접 갱신하고, API prod는 onprem 배포 PR을 만들어 병합 후 Argo CD가 반영합니다. Client web prod는 OCI용 배포 PR 경로입니다.
+리소스 base의 replicas 기본값은 **0**이며, 활성 overlay는 배포 CI가 replicas를 1로 설정합니다. 두 클러스터는 독립된 overlays를 가지며, 한 클러스터의 CI 변경은 다른 클러스터의 앱 버전을 바꾸지 않습니다. 기존 배포는 각 클러스터의 overlay가 계속 관리합니다.
 
 ## 본 저장소에 설정할 변수
 
@@ -83,17 +86,17 @@ DB env 파일 필수 항목은 `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERN
 
 ## 회원 인증 메일 설정
 
-API env File 변수에 `Q_INTERIOR_SMTP_HOST`, `Q_INTERIOR_SMTP_USERNAME`, `Q_INTERIOR_SMTP_PASSWORD`, `Q_INTERIOR_MAIL_FROM`, `Q_INTERIOR_PUBLIC_WEB_URL`을 추가합니다. 실제 값은 Git에 올리지 않고 GCP Secret Manager의 `q-interior-api-dev` 또는 `q-interior-api-prod` 번들에만 둡니다.
+API env File에는 `Q_INTERIOR_SMTP_HOST`, `Q_INTERIOR_SMTP_USERNAME`, `Q_INTERIOR_SMTP_PASSWORD`, `Q_INTERIOR_MAIL_FROM`, `Q_INTERIOR_PUBLIC_WEB_URL`을 설정합니다. 가입 공개가 필요할 때만 `Q_INTERIOR_REGISTRATION_ENABLED=true`를 지정합니다. 실제 값은 Git에 올리지 않고 GCP Secret Manager의 `q-interior-api-dev` 또는 `q-interior-api-prod` bundle의 `Q_INTERIOR_API_DEV_ENV` / `Q_INTERIOR_API_PROD_ENV` 파일에 둡니다. 재봉인 스크립트는 파일 전체를 API의 `q-interior-db-secret`으로 봉인하고 Deployment가 `envFrom`으로 불러옵니다.
 
-GitHub API CI는 `main` 개발 이미지를 OCI Osaka의 `dev` overlay에 직접 반영하고, release tag의 `prod` 이미지는 `onprem` 배포 PR을 만듭니다. 기존 `q-interior-dev` Secret 재봉인 경로는 `onprem` 대상입니다. OCI 개발 API용으로는 `oci-q-interior-dev`를 선택해 재봉인 workflow를 실행합니다. 이 실행은 전용 branch에서 해야 하며, OCI의 공개 Sealed Secrets 인증서를 workflow 입력으로 제공하고 생성된 GitOps 변경을 검토한 뒤 병합합니다. 이미지는 GHCR에서 가져오므로 `GHCR_READ_USERNAME`과 `GHCR_READ_TOKEN`도 필요합니다.
+Secret 재봉인 workflow scope는 `q-interior-dev`(onprem), `oci-q-interior-dev`(OCI), `q-interior-prod`(onprem), `oci-q-interior-prod`(OCI)로 구분합니다. OCI scope는 전용 branch에서 실행하고 OCI Sealed Secrets 공개 인증서를 입력합니다. 이미지를 pull하는 Secret도 함께 재봉인하므로 `GHCR_READ_USERNAME`과 `GHCR_READ_TOKEN`이 필요합니다. 생성된 GitOps 변경은 검토 후 병합합니다.
 
-OCI API의 런타임 Deployment는 `q-interior-db-secret`을 `envFrom`으로 주입합니다. Secret 이름은 기존 이름을 유지하므로 DB 외 SMTP와 가입 플래그도 `Q_INTERIOR_API_DEV_ENV` 파일에 포함해야 해당 Pod 환경에 전달됩니다. 현재 GitOps에 커밋된 OCI SealedSecret 키 목록에는 datasource 세 항목만 있습니다. 실제 GCP 번들에 SMTP 키가 있는지는 확인되지 않았으며, OCI에서 SMTP를 사용하려면 번들에 설정한 뒤 새 `oci-q-interior-dev` 재봉인이 필요합니다. `Q_INTERIOR_REGISTRATION_ENABLED`는 기본 false이며, SMTP 실발송과 가입·로그인 보호를 확인하기 전에는 운영에서 켜지 않습니다.
+각 cluster API Deployment는 `q-interior-db-secret`을 `envFrom`으로 주입합니다. 현재 커밋된 OCI API SealedSecret에는 datasource 키만 보이며, SMTP 설정은 아직 런타임에서 확인되지 않았습니다. dev/prod 환경별 bundle을 확인할 수 있는 권한 경로에서 필요한 값을 넣고 해당 OCI scope를 재봉인해야 합니다. `Q_INTERIOR_REGISTRATION_ENABLED` 기본값은 false입니다.
 
-SMTP는 587 STARTTLS 필수·서버 인증서 hostname 검증을 사용합니다. 메일 서버 DNS 정책에는 GitOps 공개 변수 `Q_INTERIOR_SMTP_DEV_HOST` / `Q_INTERIOR_SMTP_PROD_HOST`를 설정합니다. env File의 SMTP_HOST와 일치해야 합니다. 배포 MR이 정확한 DNS hostname과 587 포트만 허용하며 기본값은 미설정 placeholder입니다.
+SMTP는 587 STARTTLS와 SMTP 인증을 필수로 하고 서버 인증서 hostname을 검증합니다. 애플리케이션은 호스트, 사용자명, 비밀번호, 발신 주소, HTTPS 공개 웹 URL이 모두 있어야 메일 발송 설정을 유효하다고 판단합니다. 인증 링크 토큰은 URL fragment `#verify=`에 담고, 웹은 읽은 뒤 주소에서 제거해 `/auth/email/verify`로 인증합니다.
 
-위 DNS egress 정책 생성은 기존 onprem 배포 경로에 적용됩니다. OCI 개발 overlay에는 현재 Q Interior SMTP egress 정책이 없으므로, OCI 클러스터 egress 설정에서 SMTP 호스트 587 포트 연결이 허용되는지도 별도로 확인합니다.
+onprem에는 SMTP 호스트 DNS와 TCP 587을 제한하는 Cilium egress policy가 있습니다. GitHub Secret 재봉인 workflow는 환경 bundle의 `Q_INTERIOR_SMTP_HOST`를 읽어 해당 onprem policy의 허용 host를 갱신합니다. 값이 없으면 placeholder가 유지됩니다. OCI 경로에는 이 저장소에서 관리하는 SMTP egress policy가 없으므로 OCI node/VCN egress에서 같은 호스트의 TCP 587 연결을 허용하는지 별도로 확인해야 합니다. Secret 값만으로는 외부 SMTP 전달 성공이 보장되지 않습니다.
 
-`Q_INTERIOR_PUBLIC_WEB_URL`은 HTTPS 웹 진입점 전체 주소입니다. 인증 토큰은 URL fragment `#verify=`에 담고, 웹은 읽은 뒤 주소에서 제거합니다. 운영 로그에 토큰·메일 본문·SMTP 비밀번호를 기록하지 않습니다.
+가입은 계정과 인증 challenge를 먼저 저장한 다음 메일을 발송합니다. 발송 실패 시에도 계정은 미인증으로 남고 재전송 API를 사용할 수 있지만, durable outbox나 자동 retry는 없습니다. 운영 로그에는 토큰·메일 본문·SMTP 비밀번호를 기록하지 않습니다.
 
 `Q_INTERIOR_REGISTRATION_ENABLED`는 기본 false입니다. 현재 동의 문서는 검토용 초안이므로 정식 문서 확정·메일 실수신 테스트·가입/로그인 abuse 방어·발송 실패 모니터링을 완료하기 전에 운영 가입을 활성화하지 않습니다. `local` 프로필과 개발용 메일함은 운영 manifest에 사용하지 않습니다.
 

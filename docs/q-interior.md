@@ -2,7 +2,7 @@
 
 ## 구조
 
-기준일: 2026-10-09. `atmo-api`, `atmo-web`, 본 저장소의 기존 CI·ApplicationSet·Sealed Secrets 구성을 읽고 확장한 초기 구현입니다.
+기준일: 2026-12-11. 배포 경로는 GitHub Actions·GHCR·GitOps·Argo CD 구성 기준입니다.
 
 - `q-interior-api`: Spring Boot + Kotlin API, Container Registry 이미지.
 - `q-interior-client`: KMP·Compose 웹·Android·iOS, 웹만 컨테이너 이미지.
@@ -11,11 +11,14 @@
 
 ```mermaid
 flowchart LR
-  Source[API · Client CI] --> Image[웹/API SHA 이미지 · 릴리스 승격]
-  Image --> Trigger[GitOps downstream CI]
-  Trigger --> MR[배포 MR]
-  MR --> Argo[Argo CD]
-  Argo --> K8s[웹 · API]
+  ApiMain[API main CI] --> ApiDev[GHCR dev SHA 이미지]
+  ApiDev --> OciApi[GitOps OCI API dev]
+  ApiRelease[API release tag] --> ApiProd[GitOps onprem API prod PR]
+  Client[Client web CI] --> Web[GHCR 웹 이미지]
+  Web --> OciWeb[GitOps OCI web overlay]
+  OciApi --> Argo[Argo CD]
+  ApiProd --> Argo
+  OciWeb --> Argo
   Client[`q-interior-client` CI] --> Mobile[수동 Android/iOS 빌드 · 서명]
   Mobile --> Firebase[Firebase App Distribution]
 ```
@@ -26,9 +29,9 @@ Firebase는 tester 배포입니다. Play Store/App Store 정식 출시는 별도
 
 API 공개 경로는 `/saerom/api/v1`, 서버 내부 경로는 `/api/v1`입니다. 웹 공개 경로는 `/saerom/`입니다. Traefik이 `/saerom`을 제거하고 각 서비스로 보냅니다. Cookie path는 공개 API 경로와 일치합니다.
 
-overlay는 `clusters/onprem/workloads/q-interior/{api,web}/environments/{dev,prod}`입니다. 기존 ApplicationSet이 자동 발견하므로 별도 앱 ApplicationSet을 만들지 않습니다. 기존 atmo와 동일하게 dev는 ingress 없이 port-forward 중심, prod는 path ingress를 준비했습니다. 실제 host는 기존 Traefik 진입점을 사용하며 새 도메인을 임의로 지정하지 않습니다.
+overlay는 `clusters/oci-osaka/workloads/q-interior/{api,web}/environments/{dev,prod}`와 `clusters/onprem/workloads/q-interior/{api,web}/environments/{dev,prod}`에 있습니다. 기존 ApplicationSet이 자동 발견하므로 별도 앱 ApplicationSet을 만들지 않습니다. GitHub API CI는 dev API를 OCI로, prod API를 onprem으로 보냅니다. Client web CI는 OCI overlay를 사용합니다. 따라서 API prod와 web prod 배포 대상이 서로 다릅니다. 실제 배포 전 대상 일치를 확인해야 합니다.
 
-초기 replicas는 **0**입니다. Registry secret·DB secret이 비어 있는 overlay를 실제 운영 완료로 간주하지 않습니다. 첫 배포 명령은 필요한 암호화 secret과 Neon host를 검사한 뒤 image tag 및 replicas를 바꾸는 MR을 만듭니다. 배포 MR을 병합해야 Argo CD가 실제 반영합니다.
+리소스 base의 replicas 기본값은 **0**이며, 활성 overlay는 배포 CI가 replicas를 1로 설정합니다. 개발 API는 GitHub CI가 OCI용 GitOps main을 직접 갱신하고, API prod는 onprem 배포 PR을 만들어 병합 후 Argo CD가 반영합니다. Client web prod는 OCI용 배포 PR 경로입니다.
 
 ## 본 저장소에 설정할 변수
 
@@ -36,16 +39,16 @@ overlay는 `clusters/onprem/workloads/q-interior/{api,web}/environments/{dev,pro
 
 | 이름 | 형태 | 사용처 |
 | --- | --- | --- |
-| Secret Manager bundle `q-interior-api-dev`: `Q_INTERIOR_API_DEV_ENV` | File | dev DB URL·username·password를 `q-interior-db-secret`으로 봉인 |
+| Secret Manager bundle `q-interior-api-dev`: `Q_INTERIOR_API_DEV_ENV` | File | dev DB·SMTP·가입 설정을 `q-interior-db-secret`으로 봉인 |
 | Secret Manager bundle `q-interior-api-dev`: `Q_INTERIOR_API_DEV_PUBLICDATA_ENV` | File, optional | NTS·KISCON 키를 `q-interior-publicdata-secret`으로 봉인하고 dev API 환경변수로 전달 |
-| Secret Manager bundle `q-interior-api-prod`: `Q_INTERIOR_API_PROD_ENV` | File | prod DB URL·username·password를 `q-interior-db-secret`으로 봉인 |
+| Secret Manager bundle `q-interior-api-prod`: `Q_INTERIOR_API_PROD_ENV` | File | prod DB·SMTP·가입 설정을 `q-interior-db-secret`으로 봉인 |
 | Secret Manager bundle `q-interior-api-prod`: `Q_INTERIOR_API_PROD_PUBLICDATA_ENV` | File, optional | prod 공공데이터 키용; dev 설정과 별개로 승인 후 등록 |
 | 기존 `SEALED_SECRETS_CERT` | File | Sealed Secrets 공개 인증서 |
 | 기존 `GITLAB_REGISTRY_USERNAME/TOKEN`, `GHCR_READ_USERNAME/TOKEN` | masked/protected | 컨테이너 이미지 저장소 읽기용 registry secret |
 
 DB env 파일 필수 항목은 `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`입니다. 공공데이터 파일은 API 키별 환경변수(`DATA_GO_KR_NTS_SERVICE_KEY`, `DATA_GO_KR_KISCON_SERVICE_KEY`)를 담으며 dev에서는 같은 포털 인증키를 두 변수에 지정할 수 있습니다. URL은 JDBC 형식과 SSL 검증을 사용합니다. 실제 env 파일은 Git에 들어가지 않고, 생성된 SealedSecret만 GitOps로 전달됩니다. 공공데이터 키가 있어도 해당 연동 기능 플래그가 꺼져 있으면 외부 API 호출은 시작되지 않습니다.
 
-API 배포는 선택한 환경의 File 변수에서 `SPRING_DATASOURCE_URL`의 Neon 호스트를 추출해 Cilium DNS·5432 egress 정책을 갱신합니다. 별도 `Q_INTERIOR_NEON_DEV_HOST` / `Q_INTERIOR_NEON_PROD_HOST` 변수는 설정하지 않습니다.
+기존 onprem 배포 경로는 선택한 환경 File에서 `SPRING_DATASOURCE_URL`의 Neon 호스트를 추출해 Cilium DNS·5432 egress 정책을 갱신합니다. GitHub OCI 개발 배포 경로는 이 onprem 정책을 수정하지 않습니다.
 
 ## 클라이언트 프로젝트 모바일 변수
 
@@ -63,7 +66,9 @@ API 배포는 선택한 환경의 File 변수에서 `SPRING_DATASOURCE_URL`의 N
 | `Q_INTERIOR_IOS_P12_PASSWORD` | masked/protected | P12 비밀번호 |
 | `Q_INTERIOR_IOS_TEAM_ID` | 일반 설정, protected | Apple Developer 팀 |
 
-## GitLab 설정 선행 조건
+## 기존 GitLab 배포 경로
+
+아래 단계는 현재 GitHub Actions 배포와 별개인 legacy onprem 경로입니다.
 
 1. 그룹에 두 소스 저장소를 생성하고 `main`을 보호합니다. 서명 변수가 있는 모바일 배포 job은 클라이언트 저장소의 보호된 기본 브랜치에서만 실행합니다.
 2. 본 저장소 CI include와 downstream 입력 기능을 먼저 병합합니다. 소스 CI는 해당 템플릿이 main에 있어야 시작할 수 있습니다.
@@ -78,9 +83,15 @@ API 배포는 선택한 환경의 File 변수에서 `SPRING_DATASOURCE_URL`의 N
 
 ## 회원 인증 메일 설정
 
-API env File 변수에 `Q_INTERIOR_SMTP_HOST`, `Q_INTERIOR_SMTP_USERNAME`, `Q_INTERIOR_SMTP_PASSWORD`, `Q_INTERIOR_MAIL_FROM`, `Q_INTERIOR_PUBLIC_WEB_URL`을 추가합니다. 기존 envFrom·SealedSecret 구조를 그대로 사용하며 값을 소스 저장소에 넣지 않습니다.
+API env File 변수에 `Q_INTERIOR_SMTP_HOST`, `Q_INTERIOR_SMTP_USERNAME`, `Q_INTERIOR_SMTP_PASSWORD`, `Q_INTERIOR_MAIL_FROM`, `Q_INTERIOR_PUBLIC_WEB_URL`을 추가합니다. 실제 값은 Git에 올리지 않고 GCP Secret Manager의 `q-interior-api-dev` 또는 `q-interior-api-prod` 번들에만 둡니다.
+
+GitHub API CI는 `main` 개발 이미지를 OCI Osaka의 `dev` overlay에 직접 반영하고, release tag의 `prod` 이미지는 `onprem` 배포 PR을 만듭니다. 기존 `q-interior-dev` Secret 재봉인 경로는 `onprem` 대상입니다. OCI 개발 API용으로는 `oci-q-interior-dev`를 선택해 재봉인 workflow를 실행합니다. 이 실행은 전용 branch에서 해야 하며, OCI의 공개 Sealed Secrets 인증서를 workflow 입력으로 제공하고 생성된 GitOps 변경을 검토한 뒤 병합합니다. 이미지는 GHCR에서 가져오므로 `GHCR_READ_USERNAME`과 `GHCR_READ_TOKEN`도 필요합니다.
+
+OCI API의 런타임 Deployment는 `q-interior-db-secret`을 `envFrom`으로 주입합니다. Secret 이름은 기존 이름을 유지하므로 DB 외 SMTP와 가입 플래그도 `Q_INTERIOR_API_DEV_ENV` 파일에 포함해야 해당 Pod 환경에 전달됩니다. 현재 GitOps에 커밋된 OCI SealedSecret 키 목록에는 datasource 세 항목만 있습니다. 실제 GCP 번들에 SMTP 키가 있는지는 확인되지 않았으며, OCI에서 SMTP를 사용하려면 번들에 설정한 뒤 새 `oci-q-interior-dev` 재봉인이 필요합니다. `Q_INTERIOR_REGISTRATION_ENABLED`는 기본 false이며, SMTP 실발송과 가입·로그인 보호를 확인하기 전에는 운영에서 켜지 않습니다.
 
 SMTP는 587 STARTTLS 필수·서버 인증서 hostname 검증을 사용합니다. 메일 서버 DNS 정책에는 GitOps 공개 변수 `Q_INTERIOR_SMTP_DEV_HOST` / `Q_INTERIOR_SMTP_PROD_HOST`를 설정합니다. env File의 SMTP_HOST와 일치해야 합니다. 배포 MR이 정확한 DNS hostname과 587 포트만 허용하며 기본값은 미설정 placeholder입니다.
+
+위 DNS egress 정책 생성은 기존 onprem 배포 경로에 적용됩니다. OCI 개발 overlay에는 현재 Q Interior SMTP egress 정책이 없으므로, OCI 클러스터 egress 설정에서 SMTP 호스트 587 포트 연결이 허용되는지도 별도로 확인합니다.
 
 `Q_INTERIOR_PUBLIC_WEB_URL`은 HTTPS 웹 진입점 전체 주소입니다. 인증 토큰은 URL fragment `#verify=`에 담고, 웹은 읽은 뒤 주소에서 제거합니다. 운영 로그에 토큰·메일 본문·SMTP 비밀번호를 기록하지 않습니다.
 

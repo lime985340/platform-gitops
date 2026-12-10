@@ -61,6 +61,8 @@ spec:
               value: "-Djava.net.preferIPv4Stack=true"
           envFrom:
             - secretRef:
+                name: q-interior-db-secret
+            - secretRef:
                 name: q-interior-publicdata-secret
                 optional: true
           volumeMounts:

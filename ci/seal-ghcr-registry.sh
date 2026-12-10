@@ -4,8 +4,8 @@ set -eu
 
 ghcr_scope="${1:-dev}"
 case "$ghcr_scope" in
-  dev|all|oci|q-interior-dev|q-interior-prod|atmo-api-dev|atmo-api-prod) ;;
-  *) echo "Usage: $0 [dev|all|oci|q-interior-dev|q-interior-prod|atmo-api-dev|atmo-api-prod]" >&2; exit 2 ;;
+  dev|all|oci|q-interior-dev|oci-q-interior-dev|q-interior-prod|atmo-api-dev|atmo-api-prod) ;;
+  *) echo "Usage: $0 [dev|all|oci|q-interior-dev|oci-q-interior-dev|q-interior-prod|atmo-api-dev|atmo-api-prod]" >&2; exit 2 ;;
 esac
 
 : "${SEALED_SECRETS_CERT:?SEALED_SECRETS_CERT must point to the controller public certificate}"
@@ -108,6 +108,12 @@ seal_q_interior_environment() {
   seal_namespace q-interior/web "q-interior-web-$environment"
 }
 
+seal_oci_q_interior_environment() {
+  environment="$1"
+  seal_namespace q-interior/api "q-interior-api-$environment" oci-osaka
+  seal_namespace q-interior/web "q-interior-web-$environment" oci-osaka
+}
+
 seal_atmo_api_environment() {
   environment="$1"
   seal_namespace atmo/api "atmo-api-$environment"
@@ -135,6 +141,9 @@ case "$ghcr_scope" in
     ;;
   q-interior-dev)
     seal_q_interior_environment dev
+    ;;
+  oci-q-interior-dev)
+    seal_oci_q_interior_environment dev
     ;;
   q-interior-prod)
     seal_q_interior_environment prod

@@ -4,7 +4,7 @@ set -eu
 
 q_secret_scope="${Q_SECRET_SCOPE:-all}"
 case "$q_secret_scope" in
-  all|atmo-api-dev|atmo-api-prod|q-interior-dev|q-interior-prod) ;;
+  all|atmo-api-dev|atmo-api-prod|q-interior-dev|oci-q-interior-dev|q-interior-prod) ;;
   *) echo "Unsupported Q_SECRET_SCOPE: $q_secret_scope" >&2; exit 1 ;;
 esac
 
@@ -32,7 +32,7 @@ command -v jq >/dev/null 2>&1 || {
 
 needs_gitlab_registry=true
 case "$q_secret_scope" in
-  atmo-api-dev|atmo-api-prod) needs_gitlab_registry=false ;;
+  atmo-api-dev|atmo-api-prod|oci-q-interior-dev) needs_gitlab_registry=false ;;
 esac
 
 if [ "$needs_gitlab_registry" = true ]; then
@@ -357,8 +357,12 @@ for q_environment in dev prod; do
   esac
   if [ -n "$q_db_env" ]; then
     reject_placeholder_file "$q_db_env" "Q_INTERIOR_API_${q_environment}_ENV"
-    q_api_output="clusters/onprem/workloads/q-interior/api/environments/$q_environment/sealed-secrets.yaml"
-    q_web_output="clusters/onprem/workloads/q-interior/web/environments/$q_environment/sealed-secrets.yaml"
+    q_cluster=onprem
+    if [ "$q_environment" = dev ] && [ "$q_secret_scope" = oci-q-interior-dev ]; then
+      q_cluster=oci-osaka
+    fi
+    q_api_output="clusters/$q_cluster/workloads/q-interior/api/environments/$q_environment/sealed-secrets.yaml"
+    q_web_output="clusters/$q_cluster/workloads/q-interior/web/environments/$q_environment/sealed-secrets.yaml"
     : > "$q_api_output"
     seal_env_secret "$q_api_output" "q-interior-api-$q_environment" q-interior-db-secret "$q_db_env"
     seal_env_secret_if_configured \

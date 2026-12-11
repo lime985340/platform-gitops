@@ -25,7 +25,7 @@ patches:
 images:
   - name: ghcr.io/lime985340/q-interior-api
     newName: ghcr.io/lime985340/q-interior-api
-    newTag: oci-dev-6ecd602732337dbbd494396760212c3f59ad3e44
+    newTag: oci-dev-a9350374c3032b792b3d7050ac1333b742a3df30
 replicas:
   - name: q-interior-api
     count: 1

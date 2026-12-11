@@ -224,12 +224,18 @@ seal_registry_secret() {
   echo "Generated encrypted SealedSecret ${namespace}/gitlab-regcred"
 }
 
-if [ "$q_secret_scope" = q-interior-dev ]; then
-  q_dev_api_output="clusters/onprem/workloads/q-interior/api/environments/dev/sealed-secrets.yaml"
-  q_dev_web_output="clusters/onprem/workloads/q-interior/web/environments/dev/sealed-secrets.yaml"
+if [ "$q_secret_scope" = q-interior-dev ] || [ "$q_secret_scope" = oci-q-interior-dev ]; then
+  q_dev_cluster=onprem
+  if [ "$q_secret_scope" = oci-q-interior-dev ]; then
+    q_dev_cluster=oci-osaka
+  fi
+  q_dev_api_output="clusters/$q_dev_cluster/workloads/q-interior/api/environments/dev/sealed-secrets.yaml"
+  q_dev_web_output="clusters/$q_dev_cluster/workloads/q-interior/web/environments/dev/sealed-secrets.yaml"
   q_db_env="${Q_INTERIOR_API_DEV_ENV:-}"
   reject_placeholder_file "$q_db_env" "Q_INTERIOR_API_DEV_ENV"
-  update_q_interior_smtp_egress_policy dev "$q_db_env"
+  if [ "$q_dev_cluster" = onprem ]; then
+    update_q_interior_smtp_egress_policy dev "$q_db_env"
+  fi
   : > "$q_dev_api_output"
   seal_env_secret \
     "$q_dev_api_output" \
@@ -247,13 +253,19 @@ if [ "$q_secret_scope" = q-interior-dev ]; then
   exit 0
 fi
 
-if [ "$q_secret_scope" = q-interior-prod ]; then
-  q_prod_api_output="clusters/onprem/workloads/q-interior/api/environments/prod/sealed-secrets.yaml"
-  q_prod_web_output="clusters/onprem/workloads/q-interior/web/environments/prod/sealed-secrets.yaml"
+if [ "$q_secret_scope" = q-interior-prod ] || [ "$q_secret_scope" = oci-q-interior-prod ]; then
+  q_prod_cluster=onprem
+  if [ "$q_secret_scope" = oci-q-interior-prod ]; then
+    q_prod_cluster=oci-osaka
+  fi
+  q_prod_api_output="clusters/$q_prod_cluster/workloads/q-interior/api/environments/prod/sealed-secrets.yaml"
+  q_prod_web_output="clusters/$q_prod_cluster/workloads/q-interior/web/environments/prod/sealed-secrets.yaml"
   q_db_env="${Q_INTERIOR_API_PROD_ENV:-}"
   : "${q_db_env:?Q_INTERIOR_API_PROD_ENV must be supplied from the GitHub Secret Manager bundle}"
   reject_placeholder_file "$q_db_env" "Q_INTERIOR_API_PROD_ENV"
-  update_q_interior_smtp_egress_policy prod "$q_db_env"
+  if [ "$q_prod_cluster" = onprem ]; then
+    update_q_interior_smtp_egress_policy prod "$q_db_env"
+  fi
   : > "$q_prod_api_output"
   seal_env_secret \
     "$q_prod_api_output" \

@@ -18,7 +18,7 @@ resources:
 images:
   - name: ghcr.io/lime985340/q-interior-client
     newName: ghcr.io/lime985340/q-interior-client
-    newTag: 180623ca2f8695e969483d2fb9d0d284ab1152fd
+    newTag: 49b9b4eefa9e67a2eee9dcc67d67e2a6d9c799fc
 replicas:
   - name: q-interior-web
     count: 1

@@ -15,6 +15,9 @@ resources:
   - ingress.yaml
   - middleware.yaml
   - sealed-secrets.yaml
+  - clamav.yaml
+patches:
+  - path: attachment-security-patch.yaml
 images:
   - name: ghcr.io/lime985340/q-interior-api
     newName: ghcr.io/lime985340/q-interior-api

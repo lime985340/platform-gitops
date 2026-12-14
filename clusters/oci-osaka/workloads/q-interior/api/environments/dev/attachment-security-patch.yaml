@@ -11,6 +11,8 @@ spec:
       containers:
         - name: q-interior-api
           env:
+            - name: SAEROM_CONTRACTOR_VERIFICATION_ENABLED
+              value: "true"
             - name: SPRING_PROFILES_ACTIVE
               value: neon-demo
             - name: SPRING_APPLICATION_JSON

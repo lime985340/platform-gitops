@@ -18,6 +18,8 @@ metadata:
   name: q-interior-clamav
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app.kubernetes.io/component: clamav
@@ -37,7 +39,7 @@ spec:
               protocol: TCP
           resources:
             requests:
-              cpu: 500m
+              cpu: 100m
               memory: 2Gi
             limits:
               cpu: "2"
